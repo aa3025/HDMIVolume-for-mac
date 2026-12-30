@@ -6,12 +6,16 @@ import Combine
 final class StatusBarController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
     private let popover: NSPopover
+    private let hostingController: NSHostingController<VolumePopoverView>
     private let audio: AudioController
     private let hud: VolumeHUDController
 
     private var cancellables = Set<AnyCancellable>()
     private var localScrollMonitor: Any?
     private var globalClickMonitor: Any?
+    private var pendingPopoverHeight: CGFloat?
+
+    private static let popoverWidth: CGFloat = 304
 
     init(
         audio: AudioController,
@@ -24,16 +28,27 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         self.hud = hud
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = NSPopover()
-        super.init()
 
-        let rootView = VolumePopoverView(
+        let placeholderView = VolumePopoverView(
             audio: audio,
             mediaKeys: mediaKeys,
             launchAtLogin: launchAtLogin,
             onQuit: onQuit
         )
-        let hostingController = NSHostingController(rootView: rootView)
-        hostingController.sizingOptions = [.intrinsicContentSize]
+        let hostingController = NSHostingController(rootView: placeholderView)
+        hostingController.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
+        self.hostingController = hostingController
+        super.init()
+
+        self.hostingController.rootView = VolumePopoverView(
+            audio: audio,
+            mediaKeys: mediaKeys,
+            launchAtLogin: launchAtLogin,
+            onQuit: onQuit,
+            onContentHeightChange: { [weak self] newHeight in
+                self?.schedulePopoverResize(height: newHeight)
+            }
+        )
         popover.contentViewController = hostingController
         popover.behavior = .transient
         popover.animates = true
@@ -109,9 +124,40 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         audio.refreshAudioState(forceRestartTap: false)
         audio.setPopoverOpen(true)
+        syncPopoverSizeFromLayout()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         installGlobalClickMonitor()
+    }
+
+    private func schedulePopoverResize(height: CGFloat) {
+        guard height.isFinite && height > 1 else { return }
+        pendingPopoverHeight = height
+        Task { @MainActor [weak self] in
+            guard let self, let targetHeight = self.pendingPopoverHeight else { return }
+            self.pendingPopoverHeight = nil
+            self.applyPopoverHeight(targetHeight)
+        }
+    }
+
+    private func syncPopoverSizeFromLayout() {
+        hostingController.view.layoutSubtreeIfNeeded()
+        let fittingHeight = hostingController.view.fittingSize.height
+        if fittingHeight.isFinite && fittingHeight > 1 {
+            applyPopoverHeight(fittingHeight)
+        }
+    }
+
+    private func applyPopoverHeight(_ height: CGFloat) {
+        let maxHeight = max(240, (NSScreen.main?.visibleFrame.height ?? 900) - 60)
+        let clampedHeight = ceil(min(max(120, height), maxHeight))
+        let targetSize = NSSize(width: Self.popoverWidth, height: clampedHeight)
+        guard abs(popover.contentSize.height - targetSize.height) > 0.5 ||
+              abs(popover.contentSize.width - targetSize.width) > 0.5 else {
+            return
+        }
+        hostingController.preferredContentSize = targetSize
+        popover.contentSize = targetSize
     }
 
     private func closePopover() {

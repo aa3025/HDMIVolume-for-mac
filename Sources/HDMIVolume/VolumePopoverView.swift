@@ -6,8 +6,11 @@ struct VolumePopoverView: View {
     @ObservedObject var mediaKeys: MediaKeyMonitor
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
     let onQuit: () -> Void
+    var onContentHeightChange: ((CGFloat) -> Void)? = nil
 
     @AppStorage("ui.appVolumesExpanded") private var isAppVolumesExpanded: Bool = false
+
+    private static let maxUnscrolledAppRows = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -32,6 +35,12 @@ struct VolumePopoverView: View {
         }
         .padding(14)
         .frame(width: 304)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            onContentHeightChange?(newHeight)
+        }
     }
 
     private var headerSection: some View {
@@ -188,6 +197,16 @@ struct VolumePopoverView: View {
                             .foregroundStyle(.tertiary)
                     }
                     .padding(.vertical, 4)
+                } else if audio.activeApps.count > Self.maxUnscrolledAppRows {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(spacing: 8) {
+                            ForEach(audio.activeApps) { app in
+                                appVolumeRow(app)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                    .frame(height: 360)
                 } else {
                     VStack(spacing: 8) {
                         ForEach(audio.activeApps) { app in
